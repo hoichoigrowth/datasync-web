@@ -1,57 +1,78 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useRef } from 'react';
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import {
   PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip,
   ResponsiveContainer, Legend,
 } from 'recharts';
-import { processData, CURRENCY_MAP } from '../lib/processData';
+
+const CURRENCY_MAP = {
+  USD: { name: 'US Dollar' },
+  GBP: { name: 'British Pound' },
+  MYR: { name: 'Malaysian Ringgit' },
+  SGD: { name: 'Singapore Dollar' },
+  AED: { name: 'UAE Dirham' },
+  SAR: { name: 'Saudi Riyal' },
+  AUD: { name: 'Australian Dollar' },
+  CAD: { name: 'Canadian Dollar' },
+  INR: { name: 'Indian Rupee' },
+  BDT: { name: 'Bangladeshi Taka' },
+};
 
 const COLORS = ['#3498db', '#2ecc71', '#e74c3c', '#f39c12', '#9b59b6', '#1abc9c', '#e67e22', '#34495e', '#16a085', '#c0392b'];
 
 export default function Home() {
-  const [rawData, setRawData] = useState(null);
+  const [preview, setPreview] = useState(null);   // { rows, totalRows, columns }
   const [result, setResult] = useState(null);
   const [fileName, setFileName] = useState('');
   const [processing, setProcessing] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [selectedMarkets, setSelectedMarkets] = useState(['INR', 'BDT', 'USD']);
   const [lowercaseEmails, setLowercaseEmails] = useState(true);
+  const fileRef = useRef(null);     // keep the File object for /process
 
-  const handleFile = useCallback((e) => {
+  const handleFile = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
     setResult(null);
+    setPreview(null);
+    fileRef.current = file;
 
-    if (file.name.endsWith('.csv')) {
-      Papa.parse(file, {
-        header: true,
-        skipEmptyLines: true,
-        complete: (res) => setRawData(res.data),
-        error: () => alert('Failed to parse CSV'),
-      });
-    } else {
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        const wb = XLSX.read(evt.target.result, { type: 'array' });
-        const sheet = wb.Sheets[wb.SheetNames[0]];
-        const data = XLSX.utils.sheet_to_json(sheet);
-        setRawData(data);
-      };
-      reader.readAsArrayBuffer(file);
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch(`/api/upload`, { method: 'POST', body: fd });
+      if (!res.ok) throw new Error('Upload failed');
+      const data = await res.json();
+      setPreview(data);
+    } catch (err) {
+      alert('Failed to upload/parse file: ' + err.message);
+    } finally {
+      setUploading(false);
     }
-  }, []);
+  };
 
-  const handleProcess = () => {
-    if (!rawData) return;
+  const handleProcess = async () => {
+    if (!fileRef.current) return;
     setProcessing(true);
-    setTimeout(() => {
-      const res = processData(rawData, selectedMarkets, { lowercaseEmails });
-      setResult(res);
+    try {
+      const fd = new FormData();
+      fd.append('file', fileRef.current);
+      fd.append('markets', selectedMarkets.join(','));
+      fd.append('lowercaseEmails', String(lowercaseEmails));
+      const res = await fetch(`/api/process`, { method: 'POST', body: fd });
+      if (!res.ok) throw new Error('Processing failed');
+      const data = await res.json();
+      setResult(data);
+    } catch (err) {
+      alert('Processing error: ' + err.message);
+    } finally {
       setProcessing(false);
-    }, 300);
+    }
   };
 
   const toggleMarket = (m) => {
@@ -113,30 +134,30 @@ export default function Home() {
                 <svg className="mx-auto h-12 w-12 mb-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                 </svg>
-                <p className="font-medium">Click to upload CSV or Excel file</p>
+                <p className="font-medium">{uploading ? 'Uploading...' : 'Click to upload CSV or Excel file'}</p>
                 <p className="text-sm text-gray-400 mt-1">Supports .csv, .xlsx, .xls</p>
               </div>
             </label>
-            {fileName && (
+            {fileName && preview && (
               <p className="mt-3 text-sm text-green-600 font-medium">
-                Loaded: {fileName} ({rawData?.length || 0} rows)
+                Loaded: {fileName} ({preview.totalRows} rows)
               </p>
             )}
-            {rawData && (
+            {preview && preview.rows.length > 0 && (
               <div className="mt-4 overflow-x-auto max-h-48 border rounded-lg">
                 <table className="w-full text-sm">
                   <thead className="bg-gray-50 sticky top-0">
                     <tr>
-                      {Object.keys(rawData[0] || {}).map((h) => (
+                      {preview.columns.map((h) => (
                         <th key={h} className="px-3 py-2 text-left font-medium text-gray-600">{h}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {rawData.slice(0, 5).map((row, i) => (
+                    {preview.rows.slice(0, 5).map((row, i) => (
                       <tr key={i} className="border-t">
-                        {Object.values(row).map((v, j) => (
-                          <td key={j} className="px-3 py-2 text-gray-700">{String(v ?? '')}</td>
+                        {preview.columns.map((h, j) => (
+                          <td key={j} className="px-3 py-2 text-gray-700">{String(row[h] ?? '')}</td>
                         ))}
                       </tr>
                     ))}
@@ -178,7 +199,7 @@ export default function Home() {
 
             <button
               onClick={handleProcess}
-              disabled={!rawData || processing}
+              disabled={!preview || processing}
               className="w-full bg-blue-500 hover:bg-blue-600 disabled:bg-gray-300 text-white font-semibold py-2.5 rounded-lg transition-colors"
             >
               {processing ? 'Processing...' : 'Process Data'}
